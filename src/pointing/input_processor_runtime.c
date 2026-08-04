@@ -952,8 +952,8 @@ const struct device *zmk_input_processor_runtime_get_scroll_device(const struct 
         .initial_xy_swap_enabled = DT_INST_PROP(n, xy_swap_enabled),                               \
         .initial_x_invert = DT_INST_PROP(n, x_invert),                                             \
         .initial_y_invert = DT_INST_PROP(n, y_invert),                                             \
-        .scroll_device = DEVICE_DT_GET_OR_NULL(                                                    \
-            DT_INST_PHANDLE_OR(n, scroll_device, DT_INVALID_NODE)),                                \
+        .scroll_device = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, scroll_device),                      \
+                                     (DEVICE_DT_GET(DT_INST_PHANDLE(n, scroll_device))), (NULL)),   \
     };                                                                                             \
     static struct runtime_processor_data runtime_data_##n;                                         \
     DEVICE_DT_INST_DEFINE(n, &runtime_processor_init, NULL, &runtime_data_##n,                     \
