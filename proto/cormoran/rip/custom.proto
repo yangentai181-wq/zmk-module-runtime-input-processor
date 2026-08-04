@@ -33,6 +33,7 @@ message InputProcessorInfo {
     // Axis invert settings
     bool x_invert = 16; // Whether to invert X axis
     bool y_invert = 17; // Whether to invert Y axis
+    uint32 scroll_layers = 18; // Bitmask of layers where scrolling is enabled
 }
 
 message ListInputProcessorsRequest {
@@ -131,6 +132,11 @@ message SetXySwapEnabledRequest {
     bool enabled = 2; // Whether XY-swap is enabled
 }
 
+message SetScrollLayersRequest {
+    uint32 id = 1;     // ID of the input processor to update
+    uint32 layers = 2; // Bitmask of layers where scrolling is enabled
+}
+
 message SetScaleMultiplierResponse {
     // Empty - use notification to report changes
 }
@@ -187,6 +193,10 @@ message SetXySwapEnabledResponse {
     // Empty - use notification to report changes
 }
 
+message SetScrollLayersResponse {
+    // Empty - use notification to report changes
+}
+
 message SetXInvertRequest {
     uint32 id = 1;   // ID of the input processor to update
     bool invert = 2; // Whether to invert X axis
@@ -226,6 +236,7 @@ message Request {
         SetXySwapEnabledRequest set_xy_swap_enabled = 17;
         SetXInvertRequest set_x_invert = 18;
         SetYInvertRequest set_y_invert = 19;
+        SetScrollLayersRequest set_scroll_layers = 20;
     }
 }
 
@@ -253,6 +264,7 @@ message Response {
         SetXySwapEnabledResponse set_xy_swap_enabled = 18;
         SetXInvertResponse set_x_invert = 19;
         SetYInvertResponse set_y_invert = 20;
+        SetScrollLayersResponse set_scroll_layers = 21;
     }
 }
 

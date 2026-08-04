@@ -42,6 +42,7 @@ struct zmk_input_processor_runtime_config {
     // Axis reverse settings
     bool x_invert; // Whether to invert X axis
     bool y_invert; // Whether to invert Y axis
+    uint32_t scroll_layers;
 };
 
 /**
@@ -92,6 +93,14 @@ void zmk_input_processor_runtime_restore_persistent(const struct device *dev);
  */
 int zmk_input_processor_runtime_get_config(const struct device *dev, const char **name,
                                            struct zmk_input_processor_runtime_config *config);
+
+/**
+ * @brief Get the pointing device whose scroll layers are configurable at runtime
+ *
+ * @param dev Pointer to the runtime input processor device structure
+ * @return Pointer to the scroll device, or NULL if unavailable or dev is invalid
+ */
+const struct device *zmk_input_processor_runtime_get_scroll_device(const struct device *dev);
 
 /**
  * @brief Find a runtime input processor by name

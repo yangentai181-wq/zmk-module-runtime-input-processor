@@ -27,6 +27,10 @@
 #include <zmk/keymap.h>
 #include <zmk/keys.h>
 
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+#include <zmk/drivers/pmw3610_runtime.h>
+#endif
+
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 struct runtime_processor_config {
@@ -61,6 +65,7 @@ struct runtime_processor_config {
     // Axis reverse default settings from DT
     bool initial_x_invert;
     bool initial_y_invert;
+    const struct device *scroll_device;
 };
 
 struct runtime_processor_data {
@@ -873,9 +878,27 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
         config->xy_swap_enabled = data->persistent_xy_swap_enabled;
         config->x_invert = data->persistent_x_invert;
         config->y_invert = data->persistent_y_invert;
+        config->scroll_layers = 0;
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+        if (cfg->scroll_device) {
+            uint32_t scroll_layers = 0;
+            if (pmw3610_get_scroll_layers(cfg->scroll_device, &scroll_layers) == 0) {
+                config->scroll_layers = scroll_layers;
+            }
+        }
+#endif
     }
 
     return 0;
+}
+
+const struct device *zmk_input_processor_runtime_get_scroll_device(const struct device *dev) {
+    if (!dev) {
+        return NULL;
+    }
+
+    const struct runtime_processor_config *cfg = dev->config;
+    return cfg->scroll_device;
 }
 
 #define RUNTIME_PROCESSOR_INST(n)                                                                  \
@@ -929,6 +952,8 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
         .initial_xy_swap_enabled = DT_INST_PROP(n, xy_swap_enabled),                               \
         .initial_x_invert = DT_INST_PROP(n, x_invert),                                             \
         .initial_y_invert = DT_INST_PROP(n, y_invert),                                             \
+        .scroll_device = DEVICE_DT_GET_OR_NULL(                                                    \
+            DT_INST_PHANDLE_OR(n, scroll_device, DT_INVALID_NODE)),                                \
     };                                                                                             \
     static struct runtime_processor_data runtime_data_##n;                                         \
     DEVICE_DT_INST_DEFINE(n, &runtime_processor_init, NULL, &runtime_data_##n,                     \

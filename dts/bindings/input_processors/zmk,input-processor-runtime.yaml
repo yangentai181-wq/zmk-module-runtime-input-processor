@@ -132,3 +132,9 @@ properties:
   y-invert:
     type: boolean
     description: If present, invert Y axis values (positive becomes negative and vice versa)
+
+  scroll-device:
+    type: phandle
+    required: false
+    description: |
+      Optional pointing device whose scroll layers can be changed at runtime.

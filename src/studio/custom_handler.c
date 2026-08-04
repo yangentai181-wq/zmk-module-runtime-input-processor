@@ -14,6 +14,10 @@
 #include <zmk/keymap.h>
 #include <zmk/pointing/input_processor_runtime.h>
 #include <zmk/studio/custom.h>
+
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+#include <zmk/drivers/pmw3610_runtime.h>
+#endif
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if IS_ENABLED(CONFIG_ZMK_RUNTIME_INPUT_PROCESSOR)
@@ -68,6 +72,8 @@ static int handle_set_axis_snap_timeout(const cormoran_rip_SetAxisSnapTimeoutReq
                                         cormoran_rip_Response *resp);
 static int handle_set_xy_to_scroll_enabled(const cormoran_rip_SetXyToScrollEnabledRequest *req,
                                            cormoran_rip_Response *resp);
+static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *req,
+                                    cormoran_rip_Response *resp);
 static int handle_set_xy_swap_enabled(const cormoran_rip_SetXySwapEnabledRequest *req,
                                       cormoran_rip_Response *resp);
 static int handle_set_x_invert(const cormoran_rip_SetXInvertRequest *req,
@@ -148,6 +154,9 @@ static bool rip_rpc_handle_request(const zmk_custom_CallRequest *raw_request,
         break;
     case cormoran_rip_Request_set_xy_to_scroll_enabled_tag:
         rc = handle_set_xy_to_scroll_enabled(&req.request_type.set_xy_to_scroll_enabled, resp);
+        break;
+    case cormoran_rip_Request_set_scroll_layers_tag:
+        rc = handle_set_scroll_layers(&req.request_type.set_scroll_layers, resp);
         break;
     case cormoran_rip_Request_set_xy_swap_enabled_tag:
         rc = handle_set_xy_swap_enabled(&req.request_type.set_xy_swap_enabled, resp);
@@ -763,6 +772,37 @@ static int handle_set_xy_to_scroll_enabled(const cormoran_rip_SetXyToScrollEnabl
         cormoran_rip_SetXyToScrollEnabledResponse_init_zero;
 
     return 0;
+}
+
+static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *req,
+                                    cormoran_rip_Response *resp) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        LOG_WRN("Input processor not found: id=%d", req->id);
+        return -ENODEV;
+    }
+
+    const struct device *scroll_dev = zmk_input_processor_runtime_get_scroll_device(dev);
+    if (!scroll_dev) {
+        return -ENOTSUP;
+    }
+
+    int ret = pmw3610_set_scroll_layers(scroll_dev, req->layers, true);
+    if (ret < 0) {
+        LOG_ERR("Failed to set scroll layers: %d", ret);
+        return ret;
+    }
+
+    resp->which_response_type = cormoran_rip_Response_set_scroll_layers_tag;
+    resp->response_type.set_scroll_layers =
+        (cormoran_rip_SetScrollLayersResponse)cormoran_rip_SetScrollLayersResponse_init_zero;
+    return 0;
+#else
+    (void)req;
+    (void)resp;
+    return -ENOTSUP;
+#endif
 }
 
 /**
