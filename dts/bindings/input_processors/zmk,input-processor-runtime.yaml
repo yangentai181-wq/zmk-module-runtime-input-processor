@@ -133,8 +133,10 @@ properties:
     type: boolean
     description: If present, invert Y axis values (positive becomes negative and vice versa)
 
-  scroll-device:
-    type: phandle
+  scroll-device-name:
+    type: string
     required: false
     description: |
-      Optional pointing device whose scroll layers can be changed at runtime.
+      Name of the pointing device whose scroll layers can be changed at runtime.
+      Resolved lazily with device_get_binding() so no devicetree dependency
+      (and therefore no init-priority constraint) is created.

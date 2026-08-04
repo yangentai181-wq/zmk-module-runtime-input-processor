@@ -26,6 +26,7 @@
 #include <zmk/hid.h>
 #include <zmk/keymap.h>
 #include <zmk/keys.h>
+#include <zmk/pointing/input_processor_runtime.h>
 
 #if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
 #include <zmk/drivers/pmw3610_runtime.h>
@@ -65,7 +66,7 @@ struct runtime_processor_config {
     // Axis reverse default settings from DT
     bool initial_x_invert;
     bool initial_y_invert;
-    const struct device *scroll_device;
+    const char *scroll_device_name;
 };
 
 struct runtime_processor_data {
@@ -880,9 +881,10 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
         config->y_invert = data->persistent_y_invert;
         config->scroll_layers = 0;
 #if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
-        if (cfg->scroll_device) {
+        const struct device *scroll_device = zmk_input_processor_runtime_get_scroll_device(dev);
+        if (scroll_device) {
             uint32_t scroll_layers = 0;
-            if (pmw3610_get_scroll_layers(cfg->scroll_device, &scroll_layers) == 0) {
+            if (pmw3610_get_scroll_layers(scroll_device, &scroll_layers) == 0) {
                 config->scroll_layers = scroll_layers;
             }
         }
@@ -898,7 +900,22 @@ const struct device *zmk_input_processor_runtime_get_scroll_device(const struct 
     }
 
     const struct runtime_processor_config *cfg = dev->config;
-    return cfg->scroll_device;
+    if (!cfg->scroll_device_name) {
+        return NULL;
+    }
+
+    const struct device *scroll_device = device_get_binding(cfg->scroll_device_name);
+    if (!scroll_device) {
+        LOG_ERR("Failed to bind scroll device '%s'", cfg->scroll_device_name);
+        return NULL;
+    }
+
+    if (!device_is_ready(scroll_device)) {
+        LOG_ERR("Scroll device '%s' is not ready", cfg->scroll_device_name);
+        return NULL;
+    }
+
+    return scroll_device;
 }
 
 #define RUNTIME_PROCESSOR_INST(n)                                                                  \
@@ -952,8 +969,7 @@ const struct device *zmk_input_processor_runtime_get_scroll_device(const struct 
         .initial_xy_swap_enabled = DT_INST_PROP(n, xy_swap_enabled),                               \
         .initial_x_invert = DT_INST_PROP(n, x_invert),                                             \
         .initial_y_invert = DT_INST_PROP(n, y_invert),                                             \
-        .scroll_device = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, scroll_device),                      \
-                                     (DEVICE_DT_GET(DT_INST_PHANDLE(n, scroll_device))), (NULL)),   \
+        .scroll_device_name = DT_INST_PROP_OR(n, scroll_device_name, NULL),                        \
     };                                                                                             \
     static struct runtime_processor_data runtime_data_##n;                                         \
     DEVICE_DT_INST_DEFINE(n, &runtime_processor_init, NULL, &runtime_data_##n,                     \
