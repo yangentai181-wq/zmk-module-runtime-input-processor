@@ -47,6 +47,12 @@ properties:
     default: 0
     description: Initial rotation angle in degrees
 
+  scroll-device-name:
+    type: string
+    description: |
+      Device name of the PMW3610 whose runtime scroll-layer mask is managed.
+      The device is resolved when Studio reads or writes the setting.
+
   track-remainders:
     type: boolean
     description: Track remainders for scaling operations (enabled if present)

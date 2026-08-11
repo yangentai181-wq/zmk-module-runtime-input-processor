@@ -10,6 +10,7 @@
 #include <zephyr/logging/log.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/input_processor_state_changed.h>
+#include <zmk/pointing/input_processor_runtime.h>
 #include <zmk/studio/custom.h>
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -83,6 +84,11 @@ static int input_processor_state_changed_listener(const zmk_event_t *eh) {
     info->xy_swap_enabled = ev->config.xy_swap_enabled;
     info->x_invert = ev->config.x_invert;
     info->y_invert = ev->config.y_invert;
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(ev->id);
+    uint32_t scroll_layers = 0U;
+    if (dev != NULL && zmk_input_processor_runtime_get_scroll_layers(dev, &scroll_layers) == 0) {
+        info->scroll_layers = scroll_layers;
+    }
 
     // Send notification via custom studio subsystem
     pb_callback_t encode_cb = {.funcs.encode = encode_notification, .arg = &notification};

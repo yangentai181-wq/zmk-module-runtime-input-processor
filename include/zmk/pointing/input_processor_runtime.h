@@ -94,6 +94,20 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
                                            struct zmk_input_processor_runtime_config *config);
 
 /**
+ * @brief Read the scroll-layer mask from this processor's configured pointing device
+ *
+ * @return 0 on success, -ENOTSUP when no compatible device is configured, or a driver error
+ */
+int zmk_input_processor_runtime_get_scroll_layers(const struct device *dev, uint32_t *layers);
+
+/**
+ * @brief Persist the scroll-layer mask on this processor's configured pointing device
+ *
+ * @return 0 on success, -ENOTSUP when no compatible device is configured, or a driver error
+ */
+int zmk_input_processor_runtime_set_scroll_layers(const struct device *dev, uint32_t layers);
+
+/**
  * @brief Find a runtime input processor by name
  *
  * @param name Name of the processor to find

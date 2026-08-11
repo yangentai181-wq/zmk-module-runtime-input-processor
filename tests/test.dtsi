@@ -31,6 +31,7 @@
 		x-codes = <INPUT_REL_X>;
 		y-codes = <INPUT_REL_Y>;
 		track-remainders;
+		scroll-device-name = "missing-scroll-device";
 
 		#input-processor-cells = <0>;
 	};

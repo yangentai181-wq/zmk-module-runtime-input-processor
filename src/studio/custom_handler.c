@@ -74,6 +74,8 @@ static int handle_set_x_invert(const cormoran_rip_SetXInvertRequest *req,
                                cormoran_rip_Response *resp);
 static int handle_set_y_invert(const cormoran_rip_SetYInvertRequest *req,
                                cormoran_rip_Response *resp);
+static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *req,
+                                    cormoran_rip_Response *resp);
 
 /**
  * Main request handler for the custom RPC subsystem.
@@ -156,6 +158,9 @@ static bool rip_rpc_handle_request(const zmk_custom_CallRequest *raw_request,
         break;
     case cormoran_rip_Request_set_y_invert_tag:
         rc = handle_set_y_invert(&req.request_type.set_y_invert, resp);
+        break;
+    case cormoran_rip_Request_set_scroll_layers_tag:
+        rc = handle_set_scroll_layers(&req.request_type.set_scroll_layers, resp);
         break;
     default:
         LOG_WRN("Unsupported rip request type: %d", req.which_request_type);
@@ -261,6 +266,10 @@ static int handle_get_input_processor(const cormoran_rip_GetInputProcessorReques
     result.processor.axis_snap_timeout_ms = config.axis_snap_timeout_ms;
     result.processor.x_invert = config.x_invert;
     result.processor.y_invert = config.y_invert;
+    uint32_t scroll_layers = 0U;
+    if (zmk_input_processor_runtime_get_scroll_layers(dev, &scroll_layers) == 0) {
+        result.processor.scroll_layers = scroll_layers;
+    }
 
     resp->which_response_type = cormoran_rip_Response_get_input_processor_tag;
     resp->response_type.get_input_processor = result;
@@ -678,6 +687,35 @@ static int handle_set_y_invert(const cormoran_rip_SetYInvertRequest *req,
     resp->response_type.set_y_invert =
         (cormoran_rip_SetYInvertResponse)cormoran_rip_SetYInvertResponse_init_zero;
 
+    return 0;
+}
+
+static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *req,
+                                    cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    const char *name;
+    struct zmk_input_processor_runtime_config config;
+    int ret;
+
+    if (dev == NULL) {
+        return -ENODEV;
+    }
+    ret = zmk_input_processor_runtime_set_scroll_layers(dev, req->layers);
+    if (ret != 0) {
+        return ret;
+    }
+    ret = zmk_input_processor_runtime_get_config(dev, &name, &config);
+    if (ret != 0) {
+        return ret;
+    }
+    raise_zmk_input_processor_state_changed((struct zmk_input_processor_state_changed){
+        .id = (uint8_t)req->id,
+        .name = name,
+        .config = config,
+    });
+    resp->which_response_type = cormoran_rip_Response_set_scroll_layers_tag;
+    resp->response_type.set_scroll_layers =
+        (cormoran_rip_SetScrollLayersResponse)cormoran_rip_SetScrollLayersResponse_init_zero;
     return 0;
 }
 

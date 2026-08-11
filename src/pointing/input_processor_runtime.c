@@ -27,6 +27,10 @@
 #include <zmk/keymap.h>
 #include <zmk/keys.h>
 
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+#include <zmk/drivers/pmw3610_runtime.h>
+#endif
+
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 struct runtime_processor_config {
@@ -39,6 +43,7 @@ struct runtime_processor_config {
     uint32_t initial_scale_multiplier;
     uint32_t initial_scale_divisor;
     int32_t initial_rotation_degrees;
+    const char *scroll_device_name;
     // Temp-layer behavior references for efficient comparison
     const struct device *temp_layer_transparent_behavior;
     const struct device *temp_layer_kp_behavior;
@@ -878,6 +883,55 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
     return 0;
 }
 
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+static const struct device *runtime_scroll_device(const struct device *dev) {
+    const struct runtime_processor_config *cfg;
+
+    if (dev == NULL || dev->config == NULL) {
+        return NULL;
+    }
+    cfg = dev->config;
+    if (cfg->scroll_device_name == NULL || cfg->scroll_device_name[0] == '\0') {
+        return NULL;
+    }
+    return device_get_binding(cfg->scroll_device_name);
+}
+#endif
+
+int zmk_input_processor_runtime_get_scroll_layers(const struct device *dev, uint32_t *layers) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    const struct device *scroll_device;
+
+    if (layers == NULL) {
+        return -EINVAL;
+    }
+    scroll_device = runtime_scroll_device(dev);
+    if (scroll_device == NULL) {
+        return -ENOTSUP;
+    }
+    return pmw3610_get_scroll_layers(scroll_device, layers);
+#else
+    ARG_UNUSED(dev);
+    ARG_UNUSED(layers);
+    return -ENOTSUP;
+#endif
+}
+
+int zmk_input_processor_runtime_set_scroll_layers(const struct device *dev, uint32_t layers) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    const struct device *scroll_device = runtime_scroll_device(dev);
+
+    if (scroll_device == NULL) {
+        return -ENOTSUP;
+    }
+    return pmw3610_set_scroll_layers(scroll_device, layers, true);
+#else
+    ARG_UNUSED(dev);
+    ARG_UNUSED(layers);
+    return -ENOTSUP;
+#endif
+}
+
 #define RUNTIME_PROCESSOR_INST(n)                                                                  \
     static const uint16_t runtime_x_codes_##n[] = DT_INST_PROP(n, x_codes);                        \
     static const uint16_t runtime_y_codes_##n[] = DT_INST_PROP(n, y_codes);                        \
@@ -903,6 +957,8 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
         .initial_scale_multiplier = DT_INST_PROP_OR(n, scale_multiplier, 1),                       \
         .initial_scale_divisor = DT_INST_PROP_OR(n, scale_divisor, 1),                             \
         .initial_rotation_degrees = DT_INST_PROP_OR(n, rotation_degrees, 0),                       \
+        .scroll_device_name = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, scroll_device_name),           \
+                                           (DT_INST_PROP(n, scroll_device_name)), (NULL)),         \
         .temp_layer_transparent_behavior = COND_CODE_1(                                            \
             DT_INST_NODE_HAS_PROP(n, temp_layer_transparent_behavior),                             \
             (DEVICE_DT_GET(DT_INST_PHANDLE(n, temp_layer_transparent_behavior))), (NULL)),         \
