@@ -153,6 +153,7 @@ static bool rip_rpc_handle_request(const zmk_custom_CallRequest *raw_request,
         break;
     case cormoran_rip_Request_set_xy_swap_enabled_tag:
         rc = handle_set_xy_swap_enabled(&req.request_type.set_xy_swap_enabled, resp);
+        break;
     case cormoran_rip_Request_set_x_invert_tag:
         rc = handle_set_x_invert(&req.request_type.set_x_invert, resp);
         break;
@@ -250,6 +251,7 @@ static int handle_get_input_processor(const cormoran_rip_GetInputProcessorReques
         return ret;
     }
 
+    result.has_processor = true;
     result.processor.id = req->id;
     strncpy(result.processor.name, name, sizeof(result.processor.name) - 1);
     result.processor.name[sizeof(result.processor.name) - 1] = '\0';
@@ -264,6 +266,8 @@ static int handle_get_input_processor(const cormoran_rip_GetInputProcessorReques
     result.processor.axis_snap_mode = (cormoran_rip_AxisSnapMode)config.axis_snap_mode;
     result.processor.axis_snap_threshold = config.axis_snap_threshold;
     result.processor.axis_snap_timeout_ms = config.axis_snap_timeout_ms;
+    result.processor.xy_to_scroll_enabled = config.xy_to_scroll_enabled;
+    result.processor.xy_swap_enabled = config.xy_swap_enabled;
     result.processor.x_invert = config.x_invert;
     result.processor.y_invert = config.y_invert;
     uint32_t scroll_layers = 0U;
