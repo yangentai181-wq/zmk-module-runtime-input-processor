@@ -144,6 +144,22 @@ struct runtime_processor_data {
     struct k_work_delayable temp_layer_activation_work;
     struct k_work_delayable temp_layer_deactivation_work;
     bool temp_layer_layer_active;
+    /* The layer this processor actually turned on.
+     *
+     * The RPC setters below overwrite temp_layer_layer, and every release path used to
+     * read that same field, so a release issued after a reconfiguration targeted the NEW
+     * number and left the old layer up with nobody to take it down. It failed silently:
+     * zmk_keymap_layer_deactivate() returns 0 for a layer that is already off (keymap.c
+     * set_layer_state() only reports when a bit actually changes), so the module recorded
+     * the release as successful while the stranded layer stayed in the keymap forever.
+     *
+     * Reproduced 2026-08-16 following a customer report: enable the temp layer, move the
+     * pointer (layer 3 goes up), change the layer number from the app - and layer 3 is
+     * stuck. Keys still reach the central (the transport counters stay at zero) but they
+     * resolve on the stranded layer, and with scroll-layers=<3> the pointer turns into a
+     * scroll wheel at the same time. Recording what we turned on removes the whole class:
+     * the setters can write whatever they like, releases still target the live layer. */
+    uint8_t temp_layer_active_layer;
     bool temp_layer_keep_active; // Set by behavior to prevent deactivation
     int64_t last_input_timestamp;
     int64_t last_keypress_timestamp;
@@ -175,13 +191,17 @@ static void temp_layer_activation_work_handler(struct k_work *work) {
         return;
     }
 
-    // Activate the temp-layer layer
-    int ret = zmk_keymap_layer_activate(data->temp_layer_layer);
+    // Activate the temp-layer layer. Read the configured number once and use that
+    // snapshot everywhere below, so what we record can never disagree with what we
+    // actually handed to the keymap.
+    uint8_t layer = data->temp_layer_layer;
+    int ret = zmk_keymap_layer_activate(layer);
     if (ret == 0) {
+        data->temp_layer_active_layer = layer;
         data->temp_layer_layer_active = true;
-        LOG_INF("Temp-layer layer %d activated", data->temp_layer_layer);
+        LOG_INF("Temp-layer layer %d activated", layer);
     } else {
-        LOG_ERR("Failed to activate temp-layer layer %d: %d", data->temp_layer_layer, ret);
+        LOG_ERR("Failed to activate temp-layer layer %d: %d", layer, ret);
     }
 }
 
@@ -194,13 +214,49 @@ static void temp_layer_deactivation_work_handler(struct k_work *work) {
         return;
     }
 
-    // Deactivate the temp-layer layer
-    int ret = zmk_keymap_layer_deactivate(data->temp_layer_layer);
+    // Release the layer that is actually up, not whatever the setters have written into
+    // temp_layer_layer since it went up.
+    uint8_t layer = data->temp_layer_active_layer;
+    int ret = zmk_keymap_layer_deactivate(layer);
     if (ret == 0) {
         data->temp_layer_layer_active = false;
-        LOG_INF("Temp-layer layer %d deactivated", data->temp_layer_layer);
+        LOG_INF("Temp-layer layer %d deactivated", layer);
     } else {
-        LOG_ERR("Failed to deactivate temp-layer layer %d: %d", data->temp_layer_layer, ret);
+        LOG_ERR("Failed to deactivate temp-layer layer %d: %d", layer, ret);
+    }
+}
+
+/* Take down whatever layer is currently up, before the configuration changes under it.
+ *
+ * The RPC setters call this. Leaving it to the ordinary release paths does not work:
+ * movement-driven release and key-press release are both gated on temp_layer_enabled, so
+ * switching the feature off while the layer was up used to remove the last thing that
+ * could ever take it down - the user could type forever and never escape.
+ *
+ * temp_layer_keep_active is deliberately ignored. It exists so a behavior can hold the
+ * layer across keystrokes; it is not a licence to survive the user reconfiguring the
+ * feature out from under it.
+ *
+ * k_work_cancel_delayable() does not wait for a handler that is already running, so an
+ * activation in flight can still set the layer up again just after this returns. That is
+ * survivable and no longer a leak: the handler records what it turned on, so the next
+ * ordinary release takes down the right layer. */
+static void temp_layer_release_now(struct runtime_processor_data *data) {
+    k_work_cancel_delayable(&data->temp_layer_activation_work);
+    k_work_cancel_delayable(&data->temp_layer_deactivation_work);
+
+    if (!data->temp_layer_layer_active) {
+        return;
+    }
+
+    int ret = zmk_keymap_layer_deactivate(data->temp_layer_active_layer);
+    if (ret == 0) {
+        data->temp_layer_layer_active = false;
+        LOG_INF("Temp-layer layer %d released before reconfiguration",
+                data->temp_layer_active_layer);
+    } else {
+        LOG_ERR("Failed to release temp-layer layer %d before reconfiguration: %d",
+                data->temp_layer_active_layer, ret);
     }
 }
 
@@ -501,6 +557,18 @@ struct processor_settings {
     bool y_invert;
 };
 
+/* Frozen on purpose. load_processor_settings_cb() below accepts a stored blob only when
+ * its length equals sizeof(struct processor_settings), and silently ignores it otherwise.
+ * There is no version field to fall back on, so adding, removing or reordering a member
+ * here does not migrate anybody - it discards every existing customer's saved trackball
+ * settings without a word, on the next boot after the update. If this assert fires, that
+ * is the decision being asked for: add a versioned load path first, or do not change the
+ * struct. The number is whatever the current layout produces; the compiler prints the
+ * real one when it disagrees. */
+BUILD_ASSERT(sizeof(struct processor_settings) == 36,
+             "processor_settings layout changed: existing saved settings would be dropped "
+             "silently on upgrade (see load_processor_settings_cb length check)");
+
 static void save_processor_settings_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct runtime_processor_data *data =
@@ -796,9 +864,18 @@ int zmk_input_processor_runtime_reset(const struct device *dev) {
     data->active_layers = cfg->initial_active_layers;
     data->persistent_active_layers = cfg->initial_active_layers;
 
-    // Deactivate temp-layer layer if active
+    // Deactivate temp-layer layer if active.
+    //
+    // This releases temp_layer_active_layer, not temp_layer_layer. The two differ here:
+    // temp_layer_layer was already reset to the configured default about fifteen lines
+    // above, so releasing it would have taken down the default rather than whatever is
+    // actually up - which is why a stranded layer used to survive the app's own reset
+    // button. Cancel a queued activation too, or the reset is undone milliseconds later
+    // by work that was already scheduled.
+    k_work_cancel_delayable(&data->temp_layer_activation_work);
+    k_work_cancel_delayable(&data->temp_layer_deactivation_work);
     if (data->temp_layer_layer_active) {
-        zmk_keymap_layer_deactivate(data->temp_layer_layer);
+        zmk_keymap_layer_deactivate(data->temp_layer_active_layer);
         data->temp_layer_layer_active = false;
     }
 
@@ -1203,14 +1280,17 @@ static int position_state_changed_listener(const zmk_event_t *eh) {
             }
         }
 
-        // Deactivate the temp-layer layer
-        LOG_DBG("Deactivating temp-layer layer %d due to key press at position %d",
-                data->temp_layer_layer, ev->position);
+        // Deactivate the layer that is up. This is the path a stranded layer looked like
+        // it should escape through - the user keeps typing - and it did not, because it
+        // released temp_layer_layer, which the setters had already moved on.
+        uint8_t layer = data->temp_layer_active_layer;
+        LOG_DBG("Deactivating temp-layer layer %d due to key press at position %d", layer,
+                ev->position);
         k_work_cancel_delayable(&data->temp_layer_deactivation_work);
-        int ret = zmk_keymap_layer_deactivate(data->temp_layer_layer);
+        int ret = zmk_keymap_layer_deactivate(layer);
         if (ret == 0) {
             data->temp_layer_layer_active = false;
-            LOG_INF("Temp-layer layer %d deactivated by key press", data->temp_layer_layer);
+            LOG_INF("Temp-layer layer %d deactivated by key press", layer);
         }
     }
 
@@ -1232,6 +1312,10 @@ int zmk_input_processor_runtime_set_temp_layer(const struct device *dev, bool en
     }
 
     struct runtime_processor_data *data = dev->data;
+
+    // Release before rewriting: this is the call the customer report lands on (enable the
+    // feature, move the pointer, pick a layer) and it used to strand whatever was up.
+    temp_layer_release_now(data);
 
     data->temp_layer_enabled = enabled;
     data->temp_layer_layer = layer;
@@ -1269,6 +1353,11 @@ int zmk_input_processor_runtime_set_temp_layer_enabled(const struct device *dev,
     }
 
     struct runtime_processor_data *data = dev->data;
+
+    // Both ordinary release paths are gated on temp_layer_enabled, so switching off with
+    // the layer up removes every route back down. Let go first.
+    temp_layer_release_now(data);
+
     data->temp_layer_enabled = enabled;
 
     if (persistent) {
@@ -1295,6 +1384,10 @@ int zmk_input_processor_runtime_set_temp_layer_layer(const struct device *dev, u
     }
 
     struct runtime_processor_data *data = dev->data;
+
+    // Changing which layer this is means the layer that is up is no longer ours to keep.
+    temp_layer_release_now(data);
+
     data->temp_layer_layer = layer;
 
     if (persistent) {

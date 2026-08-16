@@ -160,6 +160,13 @@ static bool rip_rpc_handle_request(const zmk_custom_CallRequest *raw_request,
         break;
     case cormoran_rip_Request_set_xy_swap_enabled_tag:
         rc = handle_set_xy_swap_enabled(&req.request_type.set_xy_swap_enabled, resp);
+        /* Missing break, present since 2026-02-09. SetXySwapEnabledRequest and
+         * SetXInvertRequest are both {uint32 id; bool}, so the fall-through read the same
+         * union bytes and wrote the XY-swap value straight into x_invert - persisted, and
+         * not undone by a restart. It also overwrote rc, so the first call's result never
+         * reached the caller. Anyone who has toggled XY-swap has an inverted X axis they
+         * did not ask for. */
+        break;
     case cormoran_rip_Request_set_x_invert_tag:
         rc = handle_set_x_invert(&req.request_type.set_x_invert, resp);
         break;
