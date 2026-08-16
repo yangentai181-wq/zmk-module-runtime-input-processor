@@ -71,6 +71,20 @@ struct runtime_processor_config {
 
 struct runtime_processor_data {
     const struct device *dev;
+    /* The scroll-capable pointing device named by scroll-device-name, resolved on the first
+     * successful lookup and kept.
+     *
+     * device_get_binding() walks the whole device list comparing strings, and the temp-layer
+     * guard added below asks for this from the activation work item - which is rescheduled on
+     * every pointer event while the layer is down (see the temp-layer block in the event
+     * handler), so a layer the guard keeps refusing would otherwise pay for a full walk at
+     * report rate.
+     *
+     * Only a success is cached. The lookup returns NULL for a device that is not ready yet, and
+     * this module deliberately declares no devicetree dependency on the trackball (see
+     * scroll-device-name in the binding), so an early NULL has to stay retryable rather than
+     * being frozen in. */
+    const struct device *scroll_device;
 #if IS_ENABLED(CONFIG_SETTINGS)
     struct k_work_delayable save_work;
 #endif
@@ -181,6 +195,49 @@ static void update_rotation_values(struct runtime_processor_data *data) {
             data->sin_val);
 }
 
+/* True when raising this layer would turn the pointer into a scroll wheel.
+ *
+ * The driver switches the pointer to scrolling whenever the topmost active layer is in its
+ * scroll mask (pmw3610.c), and the temp layer exists to be raised by pointer movement - so
+ * aiming both at the same layer means the first movement scrolls and the cursor can never
+ * move again. No setting of the two does anything useful.
+ *
+ * The RPC entry in custom_handler.c already refuses the combination. This check is the one
+ * that reaches the two cases the entry cannot: a value already written to NVS before that
+ * refusal existed, and any future write path that forgets to ask. Refusing here costs the
+ * auto-mouse layer - it simply does not come up - and keeps the cursor. That is the right way
+ * round: a feature that does nothing can be fixed from the app, whereas a pointer that only
+ * scrolls is the fault the customer reported, and the keys land on the wrong layer with it.
+ *
+ * Asked at the moment of use rather than at boot on purpose. scroll-device-name is resolved by
+ * name precisely so this module inherits no init-priority constraint from the trackball, which
+ * also means the trackball may not exist yet when we initialise and its saved mask is restored
+ * later still. By the time a pointer event has raised this work item, both are up. */
+static bool temp_layer_would_scroll(struct runtime_processor_data *data, uint8_t layer) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    /* Bounded before shifting, and 32 is also the driver's own limit on the mask. */
+    if (layer >= 32) {
+        return false;
+    }
+
+    const struct device *scroll_device = zmk_input_processor_runtime_get_scroll_device(data->dev);
+    if (!scroll_device) {
+        return false;
+    }
+
+    uint32_t scroll_layers = 0;
+    if (pmw3610_get_scroll_layers(scroll_device, &scroll_layers) != 0) {
+        return false;
+    }
+
+    return (scroll_layers & (1U << layer)) != 0;
+#else
+    ARG_UNUSED(data);
+    ARG_UNUSED(layer);
+    return false;
+#endif
+}
+
 // Temp-layer layer work handlers
 static void temp_layer_activation_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
@@ -195,6 +252,17 @@ static void temp_layer_activation_work_handler(struct k_work *work) {
     // snapshot everywhere below, so what we record can never disagree with what we
     // actually handed to the keymap.
     uint8_t layer = data->temp_layer_layer;
+
+    if (temp_layer_would_scroll(data, layer)) {
+        /* Silent to the user by design: there is no way to report this from here, and the
+         * visible result - the auto-mouse layer not coming up - is the safe half of the two
+         * outcomes. The app is what tells them why; the firmware only refuses. */
+        LOG_WRN("Not raising temp-layer layer %d: it is a scroll layer, so raising it would turn "
+                "the pointer into a scroll wheel and the cursor could never move",
+                layer);
+        return;
+    }
+
     int ret = zmk_keymap_layer_activate(layer);
     if (ret == 0) {
         data->temp_layer_active_layer = layer;
@@ -977,6 +1045,12 @@ const struct device *zmk_input_processor_runtime_get_scroll_device(const struct 
     }
 
     const struct runtime_processor_config *cfg = dev->config;
+    struct runtime_processor_data *data = dev->data;
+
+    if (data->scroll_device) {
+        return data->scroll_device;
+    }
+
     if (!cfg->scroll_device_name) {
         return NULL;
     }
@@ -991,6 +1065,10 @@ const struct device *zmk_input_processor_runtime_get_scroll_device(const struct 
         LOG_ERR("Scroll device '%s' is not ready", cfg->scroll_device_name);
         return NULL;
     }
+
+    /* Cached only here, on the success path. A failure above stays uncached so the next
+     * caller tries again: this is reached before the trackball is up in the general case. */
+    data->scroll_device = scroll_device;
 
     return scroll_device;
 }
