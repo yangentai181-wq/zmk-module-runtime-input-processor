@@ -413,6 +413,27 @@ static int handle_reset_input_processor(const cormoran_rip_ResetInputProcessorRe
 /**
  * Handle setting temp-layer enabled state
  */
+/* True when the temp layer and the scroll layers have been pointed at each other.
+ *
+ * The temp layer exists to be raised by pointer movement, and the driver switches the
+ * pointer to scrolling whenever the topmost active layer is in the scroll mask
+ * (pmw3610.c). Put both on the same layer and the first movement turns the pointer into a
+ * scroll wheel, so the cursor can never move again until a key is pressed - there is no
+ * setting of the two that does anything useful.
+ *
+ * It is refused rather than merely discouraged because it is indistinguishable, from the
+ * outside, from the stranded-layer fault fixed in this same release: both look like "the
+ * keyboard types nothing and the ball only scrolls". Shipping a setting that reproduces
+ * the symptom we just fixed would make every future report ambiguous.
+ *
+ * Checked from both sides. Either value can be moved onto the other, and guarding only
+ * the temp layer would leave the same hole open through set_scroll_layers. */
+static bool scroll_layer_conflict(uint32_t temp_layer, uint32_t scroll_mask) {
+    /* Shifted by hand rather than with BIT(): nothing else in this file uses it, so it
+     * would be riding on a transitive include. The bound also keeps the shift defined. */
+    return temp_layer < 32 && (scroll_mask & (1U << temp_layer)) != 0;
+}
+
 static int handle_set_temp_layer_enabled(const cormoran_rip_SetTempLayerEnabledRequest *req,
                                          cormoran_rip_Response *resp) {
     LOG_DBG("Setting temp-layer enabled for id=%d to %d", req->id, req->enabled);
@@ -449,6 +470,16 @@ static int handle_set_temp_layer_layer(const cormoran_rip_SetTempLayerLayerReque
     if (!dev) {
         LOG_WRN("Input processor not found: id=%d", req->id);
         return -ENODEV;
+    }
+
+    const char *name = NULL;
+    struct zmk_input_processor_runtime_config config;
+    if (zmk_input_processor_runtime_get_config(dev, &name, &config) == 0 &&
+        scroll_layer_conflict(req->layer, config.scroll_layers)) {
+        LOG_WRN("Refusing temp-layer layer %d: it is a scroll layer (mask 0x%08x), so raising "
+                "it would turn the pointer into a scroll wheel and the cursor could never move",
+                req->layer, config.scroll_layers);
+        return -EINVAL;
     }
 
     // Set temp-layer layer (persistent)
@@ -793,6 +824,16 @@ static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *r
     const struct device *scroll_dev = zmk_input_processor_runtime_get_scroll_device(dev);
     if (!scroll_dev) {
         return -ENOTSUP;
+    }
+
+    const char *name = NULL;
+    struct zmk_input_processor_runtime_config config;
+    if (zmk_input_processor_runtime_get_config(dev, &name, &config) == 0 &&
+        scroll_layer_conflict(config.temp_layer_layer, req->layers)) {
+        LOG_WRN("Refusing scroll layers 0x%08x: layer %d is the temp layer, so raising it "
+                "would turn the pointer into a scroll wheel and the cursor could never move",
+                req->layers, config.temp_layer_layer);
+        return -EINVAL;
     }
 
     int ret = pmw3610_set_scroll_layers(scroll_dev, req->layers, true);
