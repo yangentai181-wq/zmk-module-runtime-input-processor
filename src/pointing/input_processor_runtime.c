@@ -1072,16 +1072,13 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
 
 #if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
 static const struct device *runtime_scroll_device(const struct device *dev) {
-    const struct runtime_processor_config *cfg;
-
-    if (dev == NULL || dev->config == NULL) {
-        return NULL;
+    if (dev != NULL && dev->config != NULL) {
+        const struct runtime_processor_config *cfg = dev->config;
+        if (cfg->scroll_device_name != NULL && cfg->scroll_device_name[0] != '\0') {
+            return device_get_binding(cfg->scroll_device_name);
+        }
     }
-    cfg = dev->config;
-    if (cfg->scroll_device_name == NULL || cfg->scroll_device_name[0] == '\0') {
-        return NULL;
-    }
-    return device_get_binding(cfg->scroll_device_name);
+    return DEVICE_DT_GET_ONE(pixart_pmw3610);
 }
 #endif
 
