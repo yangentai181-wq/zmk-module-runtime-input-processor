@@ -329,6 +329,10 @@ static int scale_val(struct input_event *event, uint32_t mul, uint32_t div,
     return 0;
 }
 
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+static const struct device *runtime_scroll_device(const struct device *dev);
+#endif
+
 static int runtime_processor_handle_event(const struct device *dev, struct input_event *event,
                                           uint32_t param1, uint32_t param2,
                                           struct zmk_input_processor_state *state) {
@@ -578,8 +582,21 @@ static int runtime_processor_handle_event(const struct device *dev, struct input
         value = event->value;
     }
 
-    // Apply scaling
-    if (data->scale_multiplier > 0 && data->scale_divisor > 0) {
+    // Apply scaling (skip if pmw3610 already divided by scroll_tick for this layer)
+    bool pmw_already_scrolled = false;
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    if (event->code == INPUT_REL_WHEEL || event->code == INPUT_REL_HWHEEL) {
+        const struct device *scroll_device = runtime_scroll_device(dev);
+        uint32_t pmw_scroll_layers = 0U;
+        if (scroll_device != NULL &&
+            pmw3610_get_scroll_layers(scroll_device, &pmw_scroll_layers) == 0 &&
+            pmw_scroll_layers != 0U &&
+            is_processor_active_for_current_layers(pmw_scroll_layers)) {
+            pmw_already_scrolled = true;
+        }
+    }
+#endif
+    if (!pmw_already_scrolled && data->scale_multiplier > 0 && data->scale_divisor > 0) {
         scale_val(event, data->scale_multiplier, data->scale_divisor, state);
         value = event->value;
     }
@@ -1121,6 +1138,20 @@ int zmk_input_processor_runtime_get_scroll_tick(const struct device *dev, uint32
 #endif
 }
 
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+static int sync_scroll_processor_divisor_cb(const struct device *proc_dev, void *user_data) {
+    uint32_t tick = *(const uint32_t *)user_data;
+    const struct runtime_processor_config *cfg = proc_dev->config;
+    struct runtime_processor_data *data = proc_dev->data;
+
+    if (code_idx(INPUT_REL_WHEEL, cfg->y_codes, cfg->y_codes_len) >= 0) {
+        uint32_t mul = data->scale_multiplier > 0 ? data->scale_multiplier : 1U;
+        (void)zmk_input_processor_runtime_set_scaling(proc_dev, mul, tick, true);
+    }
+    return 0;
+}
+#endif
+
 int zmk_input_processor_runtime_set_scroll_tick(const struct device *dev, uint32_t tick) {
 #if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
     const struct device *scroll_device = runtime_scroll_device(dev);
@@ -1130,6 +1161,7 @@ int zmk_input_processor_runtime_set_scroll_tick(const struct device *dev, uint32
     }
     int ret = pmw3610_set_scroll_tick(scroll_device, tick, true);
     if (ret == 0) {
+        (void)zmk_input_processor_runtime_foreach(sync_scroll_processor_divisor_cb, &tick);
         raise_state_changed_event(dev);
     }
     return ret;
