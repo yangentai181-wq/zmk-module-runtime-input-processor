@@ -9,6 +9,14 @@ enum AxisSnapMode {
     AXIS_SNAP_MODE_Y = 2;    // Snap to Y axis
 }
 
+// Trackball zoom mode enum
+enum ZoomMode {
+    ZOOM_MODE_CMD_WHEEL = 0;  // Cmd + Wheel (Figma / Miro smooth)
+    ZOOM_MODE_OPT_WHEEL = 1;  // Option(Alt) + Wheel (Illustrator / Photoshop smooth)
+    ZOOM_MODE_CMD_KEYS = 2;   // Cmd + "=" / "-" (Universal macOS)
+    ZOOM_MODE_CTRL_WHEEL = 3; // Ctrl + Wheel (Windows / macOS screen zoom)
+}
+
 // Runtime Input Processor Messages
 message InputProcessorInfo {
     uint32 id = 1;               // Processor ID (index in array)
@@ -34,6 +42,11 @@ message InputProcessorInfo {
     bool x_invert = 16; // Whether to invert X axis
     bool y_invert = 17; // Whether to invert Y axis
     uint32 scroll_layers = 18; // Layer-index bitmask used by the pointing device for scrolling
+    uint32 scroll_tick = 19;   // PMW3610 scroll threshold (4..64, smaller = faster, 0 = unsupported)
+    uint32 zoom_layers = 20;   // Layer-index bitmask for trackball zoom (0 = disabled)
+    ZoomMode zoom_mode = 21;   // Trackball zoom transmission mode
+    uint32 zoom_divisor = 22;  // Zoom sensitivity divisor (4..64, smaller = faster)
+    bool zoom_invert = 23;     // Invert zoom direction
 }
 
 message ListInputProcessorsRequest {
@@ -215,6 +228,41 @@ message SetScrollLayersResponse {
     // Empty - use notification or a fresh GetInputProcessor request to confirm
 }
 
+message SetScrollTickRequest {
+    uint32 id = 1;
+    uint32 tick = 2; // PMW3610 scroll threshold (4..64, smaller = faster)
+}
+
+message SetScrollTickResponse {}
+
+message SetZoomLayersRequest {
+    uint32 id = 1;
+    uint32 layers = 2; // Layer-index bitmask (0 disables zoom mode)
+}
+
+message SetZoomLayersResponse {}
+
+message SetZoomModeRequest {
+    uint32 id = 1;
+    ZoomMode mode = 2;
+}
+
+message SetZoomModeResponse {}
+
+message SetZoomDivisorRequest {
+    uint32 id = 1;
+    uint32 divisor = 2; // Sensitivity divisor (4..64, smaller = faster)
+}
+
+message SetZoomDivisorResponse {}
+
+message SetZoomInvertRequest {
+    uint32 id = 1;
+    bool invert = 2;
+}
+
+message SetZoomInvertResponse {}
+
 message Request {
     oneof request_type {
         ListInputProcessorsRequest list_input_processors = 1;
@@ -237,6 +285,11 @@ message Request {
         SetXInvertRequest set_x_invert = 18;
         SetYInvertRequest set_y_invert = 19;
         SetScrollLayersRequest set_scroll_layers = 20;
+        SetScrollTickRequest set_scroll_tick = 21;
+        SetZoomLayersRequest set_zoom_layers = 22;
+        SetZoomModeRequest set_zoom_mode = 23;
+        SetZoomDivisorRequest set_zoom_divisor = 24;
+        SetZoomInvertRequest set_zoom_invert = 25;
     }
 }
 
@@ -265,6 +318,11 @@ message Response {
         SetXInvertResponse set_x_invert = 19;
         SetYInvertResponse set_y_invert = 20;
         SetScrollLayersResponse set_scroll_layers = 21;
+        SetScrollTickResponse set_scroll_tick = 22;
+        SetZoomLayersResponse set_zoom_layers = 23;
+        SetZoomModeResponse set_zoom_mode = 24;
+        SetZoomDivisorResponse set_zoom_divisor = 25;
+        SetZoomInvertResponse set_zoom_invert = 26;
     }
 }
 

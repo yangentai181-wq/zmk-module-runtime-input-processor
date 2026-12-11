@@ -18,6 +18,13 @@ enum zmk_input_processor_axis_snap_mode {
     ZMK_INPUT_PROCESSOR_AXIS_SNAP_MODE_Y = 2,
 };
 
+enum zmk_input_processor_zoom_mode {
+    ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL = 0,
+    ZMK_INPUT_PROCESSOR_ZOOM_MODE_OPT_WHEEL = 1,
+    ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_KEYS = 2,
+    ZMK_INPUT_PROCESSOR_ZOOM_MODE_CTRL_WHEEL = 3,
+};
+
 /**
  * @brief Runtime input processor configuration
  */
@@ -42,6 +49,11 @@ struct zmk_input_processor_runtime_config {
     // Axis reverse settings
     bool x_invert; // Whether to invert X axis
     bool y_invert; // Whether to invert Y axis
+    // Zoom mode settings
+    uint32_t zoom_layers;  // Layer-index bitmask (0 = disabled)
+    uint8_t zoom_mode;     // zmk_input_processor_zoom_mode
+    uint16_t zoom_divisor; // Sensitivity divisor (4..64, smaller = faster)
+    bool zoom_invert;      // Invert zoom direction
 };
 
 /**
@@ -106,6 +118,8 @@ int zmk_input_processor_runtime_get_scroll_layers(const struct device *dev, uint
  * @return 0 on success, -ENOTSUP when no compatible device is configured, or a driver error
  */
 int zmk_input_processor_runtime_set_scroll_layers(const struct device *dev, uint32_t layers);
+int zmk_input_processor_runtime_get_scroll_tick(const struct device *dev, uint32_t *tick);
+int zmk_input_processor_runtime_set_scroll_tick(const struct device *dev, uint32_t tick);
 
 /**
  * @brief Find a runtime input processor by name
@@ -314,3 +328,11 @@ int zmk_input_processor_runtime_set_x_invert(const struct device *dev, bool inve
  */
 int zmk_input_processor_runtime_set_y_invert(const struct device *dev, bool invert,
                                              bool persistent);
+int zmk_input_processor_runtime_set_zoom_layers(const struct device *dev, uint32_t layers,
+                                                bool persistent);
+int zmk_input_processor_runtime_set_zoom_mode(const struct device *dev, uint8_t mode,
+                                              bool persistent);
+int zmk_input_processor_runtime_set_zoom_divisor(const struct device *dev, uint16_t divisor,
+                                                 bool persistent);
+int zmk_input_processor_runtime_set_zoom_invert(const struct device *dev, bool invert,
+                                                bool persistent);

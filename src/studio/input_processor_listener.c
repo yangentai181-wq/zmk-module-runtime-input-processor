@@ -89,6 +89,14 @@ static int input_processor_state_changed_listener(const zmk_event_t *eh) {
     if (dev != NULL && zmk_input_processor_runtime_get_scroll_layers(dev, &scroll_layers) == 0) {
         info->scroll_layers = scroll_layers;
     }
+    uint32_t scroll_tick = 0U;
+    if (dev != NULL && zmk_input_processor_runtime_get_scroll_tick(dev, &scroll_tick) == 0) {
+        info->scroll_tick = scroll_tick;
+    }
+    info->zoom_layers = ev->config.zoom_layers;
+    info->zoom_mode = (cormoran_rip_ZoomMode)ev->config.zoom_mode;
+    info->zoom_divisor = ev->config.zoom_divisor;
+    info->zoom_invert = ev->config.zoom_invert;
 
     // Send notification via custom studio subsystem
     pb_callback_t encode_cb = {.funcs.encode = encode_notification, .arg = &notification};

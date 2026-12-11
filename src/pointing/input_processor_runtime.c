@@ -19,13 +19,21 @@
 #endif
 
 #include <zmk/behavior.h>
+#include <zmk/endpoints.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/input_processor_state_changed.h>
 #include <zmk/events/keycode_state_changed.h>
+#include <zmk/events/layer_state_changed.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/hid.h>
 #include <zmk/keymap.h>
 #include <zmk/keys.h>
+#include <dt-bindings/zmk/modifiers.h>
+
+#define ZOOM_DIVISOR_MIN 4U
+#define ZOOM_DIVISOR_MAX 64U
+#define ZOOM_DIVISOR_DEFAULT 16U
+#define ZOOM_MOD_RELEASE_DELAY_MS 250U
 
 #if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
 #include <zmk/drivers/pmw3610_runtime.h>
@@ -139,6 +147,23 @@ struct runtime_processor_data {
     bool persistent_x_invert;
     bool persistent_y_invert;
 
+    // Zoom mode settings
+    uint32_t zoom_layers;
+    uint8_t zoom_mode;
+    uint16_t zoom_divisor;
+    bool zoom_invert;
+
+    // Persistent zoom mode settings
+    uint32_t persistent_zoom_layers;
+    uint8_t persistent_zoom_mode;
+    uint16_t persistent_zoom_divisor;
+    bool persistent_zoom_invert;
+
+    // Zoom runtime state
+    int32_t zoom_accumulator;
+    zmk_mod_flags_t zoom_held_mod;
+    struct k_work_delayable zoom_mod_release_work;
+
     // Temp-layer runtime state
     struct k_work_delayable temp_layer_activation_work;
     struct k_work_delayable temp_layer_deactivation_work;
@@ -162,6 +187,46 @@ static void update_rotation_values(struct runtime_processor_data *data) {
 
     LOG_DBG("Rotation %d degrees: cos=%d, sin=%d", data->rotation_degrees, data->cos_val,
             data->sin_val);
+}
+
+static void release_zoom_held_mod(struct runtime_processor_data *data) {
+    if (data->zoom_held_mod != 0) {
+        zmk_hid_unregister_mods(data->zoom_held_mod);
+        zmk_endpoints_send_report(HID_USAGE_KEY);
+        data->zoom_held_mod = 0;
+    }
+    data->zoom_accumulator = 0;
+}
+
+static void zoom_mod_release_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct runtime_processor_data *data =
+        CONTAINER_OF(dwork, struct runtime_processor_data, zoom_mod_release_work);
+    release_zoom_held_mod(data);
+}
+
+static zmk_mod_flags_t zoom_mode_to_mod(uint8_t mode) {
+    switch (mode) {
+    case ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL:
+        return MOD_LGUI;
+    case ZMK_INPUT_PROCESSOR_ZOOM_MODE_OPT_WHEEL:
+        return MOD_LALT;
+    case ZMK_INPUT_PROCESSOR_ZOOM_MODE_CTRL_WHEEL:
+        return MOD_LCTL;
+    default:
+        return 0;
+    }
+}
+
+static void send_zoom_key_tap(bool zoom_in) {
+    uint8_t key = zoom_in ? HID_USAGE_KEY_KEYBOARD_EQUAL_AND_PLUS
+                          : HID_USAGE_KEY_KEYBOARD_MINUS_AND_UNDERSCORE;
+    zmk_hid_register_mods(MOD_LGUI);
+    zmk_hid_keyboard_press(key);
+    zmk_endpoints_send_report(HID_USAGE_KEY);
+    zmk_hid_keyboard_release(key);
+    zmk_hid_unregister_mods(MOD_LGUI);
+    zmk_endpoints_send_report(HID_USAGE_KEY);
 }
 
 // Temp-layer layer work handlers
@@ -288,6 +353,58 @@ static int runtime_processor_handle_event(const struct device *dev, struct input
 
     bool is_x = (x_idx >= 0);
     int16_t value = event->value;
+
+    // Trackball zoom mode: active on configured zoom_layers, Y-axis only (zero X drift)
+    if (data->zoom_layers != 0U && is_processor_active_for_current_layers(data->zoom_layers)) {
+        if (is_x) {
+            event->value = 0;
+            return ZMK_INPUT_PROC_STOP;
+        }
+        int32_t dy = data->zoom_invert ? -value : value;
+        data->zoom_accumulator += dy;
+
+        uint32_t divisor = data->zoom_divisor;
+        if (divisor < ZOOM_DIVISOR_MIN) {
+            divisor = ZOOM_DIVISOR_MIN;
+        } else if (divisor > ZOOM_DIVISOR_MAX) {
+            divisor = ZOOM_DIVISOR_MAX;
+        }
+        int32_t threshold = (data->zoom_mode == ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_KEYS)
+                                ? (int32_t)(divisor * 2U)
+                                : (int32_t)divisor;
+
+        if (data->zoom_accumulator >= threshold || data->zoom_accumulator <= -threshold) {
+            // Negative Y (rolling up/forward) = zoom in, positive Y = zoom out
+            bool zoom_in = (data->zoom_accumulator < 0);
+            data->zoom_accumulator = 0;
+
+            if (data->zoom_mode == ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_KEYS) {
+                release_zoom_held_mod(data);
+                send_zoom_key_tap(zoom_in);
+                event->value = 0;
+                return ZMK_INPUT_PROC_STOP;
+            }
+
+            zmk_mod_flags_t mod = zoom_mode_to_mod(data->zoom_mode);
+            if (mod != 0) {
+                if (data->zoom_held_mod != mod) {
+                    if (data->zoom_held_mod != 0) {
+                        zmk_hid_unregister_mods(data->zoom_held_mod);
+                    }
+                    zmk_hid_register_mods(mod);
+                    zmk_endpoints_send_report(HID_USAGE_KEY);
+                    data->zoom_held_mod = mod;
+                }
+                k_work_reschedule(&data->zoom_mod_release_work, K_MSEC(ZOOM_MOD_RELEASE_DELAY_MS));
+            }
+            event->code = INPUT_REL_WHEEL;
+            event->value = zoom_in ? 1 : -1;
+            return ZMK_INPUT_PROC_CONTINUE;
+        }
+
+        event->value = 0;
+        return ZMK_INPUT_PROC_STOP;
+    }
 
     // Apply code mapping (XY swap and XY-to-scroll)
     // These mappings are mutually exclusive - XY-to-scroll takes precedence
@@ -500,6 +617,13 @@ struct processor_settings {
     bool y_invert;
 };
 
+struct processor_zoom_settings {
+    uint32_t zoom_layers;
+    uint8_t zoom_mode;
+    uint16_t zoom_divisor;
+    bool zoom_invert;
+};
+
 static void save_processor_settings_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct runtime_processor_data *data =
@@ -533,6 +657,19 @@ static void save_processor_settings_work_handler(struct k_work *work) {
         LOG_ERR("Failed to save settings for %s: %d", cfg->name, ret);
     } else {
         LOG_INF("Saved settings for %s", cfg->name);
+    }
+
+    struct processor_zoom_settings zoom_settings = {
+        .zoom_layers = data->persistent_zoom_layers,
+        .zoom_mode = data->persistent_zoom_mode,
+        .zoom_divisor = data->persistent_zoom_divisor,
+        .zoom_invert = data->persistent_zoom_invert,
+    };
+    char zoom_path[64];
+    snprintf(zoom_path, sizeof(zoom_path), "input_proc_zoom/%s", cfg->name);
+    int zoom_ret = settings_save_one(zoom_path, &zoom_settings, sizeof(zoom_settings));
+    if (zoom_ret < 0) {
+        LOG_ERR("Failed to save zoom settings for %s: %d", cfg->name, zoom_ret);
     }
 }
 
@@ -600,9 +737,13 @@ static int load_processor_settings_cb(const char *name, size_t len, settings_rea
 
 static int runtime_processor_settings_load_cb(const char *name, size_t len,
                                               settings_read_cb read_cb, void *cb_arg);
+static int runtime_processor_zoom_settings_load_cb(const char *name, size_t len,
+                                                   settings_read_cb read_cb, void *cb_arg);
 
 SETTINGS_STATIC_HANDLER_DEFINE(input_proc, "input_proc", NULL, runtime_processor_settings_load_cb,
                                NULL, NULL);
+SETTINGS_STATIC_HANDLER_DEFINE(input_proc_zoom, "input_proc_zoom", NULL,
+                               runtime_processor_zoom_settings_load_cb, NULL, NULL);
 #endif
 
 static int runtime_processor_init(const struct device *dev) {
@@ -669,16 +810,29 @@ static int runtime_processor_init(const struct device *dev) {
     data->persistent_x_invert = cfg->initial_x_invert;
     data->persistent_y_invert = cfg->initial_y_invert;
 
+    // Initialize zoom mode defaults
+    data->zoom_layers = 0U;
+    data->zoom_mode = ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL;
+    data->zoom_divisor = ZOOM_DIVISOR_DEFAULT;
+    data->zoom_invert = false;
+    data->persistent_zoom_layers = 0U;
+    data->persistent_zoom_mode = ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL;
+    data->persistent_zoom_divisor = ZOOM_DIVISOR_DEFAULT;
+    data->persistent_zoom_invert = false;
+    data->zoom_accumulator = 0;
+    data->zoom_held_mod = 0;
+
     update_rotation_values(data);
 
     data->dev = dev;
 #if IS_ENABLED(CONFIG_SETTINGS)
     k_work_init_delayable(&data->save_work, save_processor_settings_work_handler);
 #endif
-    // Initialize temp-layer work queues
+    // Initialize temp-layer & zoom work queues
     k_work_init_delayable(&data->temp_layer_activation_work, temp_layer_activation_work_handler);
     k_work_init_delayable(&data->temp_layer_deactivation_work,
                           temp_layer_deactivation_work_handler);
+    k_work_init_delayable(&data->zoom_mod_release_work, zoom_mod_release_work_handler);
 
     LOG_INF("Runtime processor '%s' initialized", cfg->name);
 
@@ -807,6 +961,18 @@ int zmk_input_processor_runtime_reset(const struct device *dev) {
     data->persistent_x_invert = cfg->initial_x_invert;
     data->persistent_y_invert = cfg->initial_y_invert;
 
+    // Reset zoom settings to defaults
+    k_work_cancel_delayable(&data->zoom_mod_release_work);
+    release_zoom_held_mod(data);
+    data->zoom_layers = 0U;
+    data->zoom_mode = ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL;
+    data->zoom_divisor = ZOOM_DIVISOR_DEFAULT;
+    data->zoom_invert = false;
+    data->persistent_zoom_layers = 0U;
+    data->persistent_zoom_mode = ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL;
+    data->persistent_zoom_divisor = ZOOM_DIVISOR_DEFAULT;
+    data->persistent_zoom_invert = false;
+
     update_rotation_values(data);
 
     LOG_INF("Reset processor '%s' to defaults", cfg->name);
@@ -878,6 +1044,10 @@ int zmk_input_processor_runtime_get_config(const struct device *dev, const char 
         config->xy_swap_enabled = data->persistent_xy_swap_enabled;
         config->x_invert = data->persistent_x_invert;
         config->y_invert = data->persistent_y_invert;
+        config->zoom_layers = data->persistent_zoom_layers;
+        config->zoom_mode = data->persistent_zoom_mode;
+        config->zoom_divisor = data->persistent_zoom_divisor;
+        config->zoom_invert = data->persistent_zoom_invert;
     }
 
     return 0;
@@ -928,6 +1098,44 @@ int zmk_input_processor_runtime_set_scroll_layers(const struct device *dev, uint
 #else
     ARG_UNUSED(dev);
     ARG_UNUSED(layers);
+    return -ENOTSUP;
+#endif
+}
+
+int zmk_input_processor_runtime_get_scroll_tick(const struct device *dev, uint32_t *tick) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    const struct device *scroll_device;
+
+    if (tick == NULL) {
+        return -EINVAL;
+    }
+    scroll_device = runtime_scroll_device(dev);
+    if (scroll_device == NULL) {
+        return -ENOTSUP;
+    }
+    return pmw3610_get_scroll_tick(scroll_device, tick);
+#else
+    ARG_UNUSED(dev);
+    ARG_UNUSED(tick);
+    return -ENOTSUP;
+#endif
+}
+
+int zmk_input_processor_runtime_set_scroll_tick(const struct device *dev, uint32_t tick) {
+#if DT_HAS_COMPAT_STATUS_OKAY(pixart_pmw3610)
+    const struct device *scroll_device = runtime_scroll_device(dev);
+
+    if (scroll_device == NULL) {
+        return -ENOTSUP;
+    }
+    int ret = pmw3610_set_scroll_tick(scroll_device, tick, true);
+    if (ret == 0) {
+        raise_state_changed_event(dev);
+    }
+    return ret;
+#else
+    ARG_UNUSED(dev);
+    ARG_UNUSED(tick);
     return -ENOTSUP;
 #endif
 }
@@ -1055,6 +1263,42 @@ static int runtime_processor_settings_load_cb(const char *name, size_t len,
         const struct runtime_processor_config *cfg = dev->config;
         if (strcmp(name, cfg->name) == 0) {
             return load_processor_settings_cb(name, len, read_cb, cb_arg, (void *)dev);
+        }
+    }
+    return -ENOENT;
+}
+
+static int runtime_processor_zoom_settings_load_cb(const char *name, size_t len,
+                                                   settings_read_cb read_cb, void *cb_arg) {
+    if (len != sizeof(struct processor_zoom_settings)) {
+        return -EINVAL;
+    }
+    for (size_t i = 0; i < runtime_processors_count; i++) {
+        const struct device *dev = runtime_processors[i];
+        const struct runtime_processor_config *cfg = dev->config;
+        if (strcmp(name, cfg->name) == 0) {
+            struct processor_zoom_settings zs;
+            int rc = read_cb(cb_arg, &zs, sizeof(zs));
+            if (rc >= 0) {
+                struct runtime_processor_data *data = dev->data;
+                uint16_t div = zs.zoom_divisor;
+                if (div < ZOOM_DIVISOR_MIN || div > ZOOM_DIVISOR_MAX) {
+                    div = ZOOM_DIVISOR_DEFAULT;
+                }
+                uint8_t mode = zs.zoom_mode <= ZMK_INPUT_PROCESSOR_ZOOM_MODE_CTRL_WHEEL
+                                   ? zs.zoom_mode
+                                   : ZMK_INPUT_PROCESSOR_ZOOM_MODE_CMD_WHEEL;
+                data->persistent_zoom_layers = zs.zoom_layers;
+                data->persistent_zoom_mode = mode;
+                data->persistent_zoom_divisor = div;
+                data->persistent_zoom_invert = zs.zoom_invert;
+                data->zoom_layers = zs.zoom_layers;
+                data->zoom_mode = mode;
+                data->zoom_divisor = div;
+                data->zoom_invert = zs.zoom_invert;
+                return 0;
+            }
+            return rc;
         }
     }
     return -ENOENT;
@@ -1232,11 +1476,32 @@ static int position_state_changed_listener(const zmk_event_t *eh) {
     return ZMK_EV_EVENT_BUBBLE;
 }
 
+static int zoom_layer_state_changed_listener(const zmk_event_t *eh) {
+    const struct zmk_layer_state_changed *ev = as_zmk_layer_state_changed(eh);
+    if (ev == NULL) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+    for (size_t i = 0; i < runtime_processors_count; i++) {
+        const struct device *dev = runtime_processors[i];
+        struct runtime_processor_data *data = dev->data;
+        if (data->zoom_held_mod != 0 &&
+            (data->zoom_layers == 0U ||
+             !is_processor_active_for_current_layers(data->zoom_layers))) {
+            k_work_cancel_delayable(&data->zoom_mod_release_work);
+            release_zoom_held_mod(data);
+        }
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
 ZMK_LISTENER(runtime_processor_keycode_listener, keycode_state_changed_listener);
 ZMK_SUBSCRIPTION(runtime_processor_keycode_listener, zmk_keycode_state_changed);
 
 ZMK_LISTENER(runtime_processor_position_listener, position_state_changed_listener);
 ZMK_SUBSCRIPTION(runtime_processor_position_listener, zmk_position_state_changed);
+
+ZMK_LISTENER(runtime_processor_zoom_layer_listener, zoom_layer_state_changed_listener);
+ZMK_SUBSCRIPTION(runtime_processor_zoom_layer_listener, zmk_layer_state_changed);
 
 // Temp-layer layer configuration API
 int zmk_input_processor_runtime_set_temp_layer(const struct device *dev, bool enabled,
@@ -1657,5 +1922,93 @@ int zmk_input_processor_runtime_set_xy_swap_enabled(const struct device *dev, bo
     }
 #endif
 
+    return ret;
+}
+
+int zmk_input_processor_runtime_set_zoom_layers(const struct device *dev, uint32_t layers,
+                                                bool persistent) {
+    if (!dev) {
+        return -EINVAL;
+    }
+    struct runtime_processor_data *data = dev->data;
+    if (data->zoom_layers != layers) {
+        k_work_cancel_delayable(&data->zoom_mod_release_work);
+        release_zoom_held_mod(data);
+    }
+    data->zoom_layers = layers;
+    if (persistent) {
+        data->persistent_zoom_layers = layers;
+    }
+    int ret = 0;
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (persistent) {
+        ret = schedule_save_processor_settings(dev);
+        raise_state_changed_event(dev);
+    }
+#endif
+    return ret;
+}
+
+int zmk_input_processor_runtime_set_zoom_mode(const struct device *dev, uint8_t mode,
+                                              bool persistent) {
+    if (!dev || mode > ZMK_INPUT_PROCESSOR_ZOOM_MODE_CTRL_WHEEL) {
+        return -EINVAL;
+    }
+    struct runtime_processor_data *data = dev->data;
+    if (data->zoom_mode != mode) {
+        k_work_cancel_delayable(&data->zoom_mod_release_work);
+        release_zoom_held_mod(data);
+    }
+    data->zoom_mode = mode;
+    if (persistent) {
+        data->persistent_zoom_mode = mode;
+    }
+    int ret = 0;
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (persistent) {
+        ret = schedule_save_processor_settings(dev);
+        raise_state_changed_event(dev);
+    }
+#endif
+    return ret;
+}
+
+int zmk_input_processor_runtime_set_zoom_divisor(const struct device *dev, uint16_t divisor,
+                                                 bool persistent) {
+    if (!dev || divisor < ZOOM_DIVISOR_MIN || divisor > ZOOM_DIVISOR_MAX) {
+        return -EINVAL;
+    }
+    struct runtime_processor_data *data = dev->data;
+    data->zoom_divisor = divisor;
+    if (persistent) {
+        data->persistent_zoom_divisor = divisor;
+    }
+    int ret = 0;
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (persistent) {
+        ret = schedule_save_processor_settings(dev);
+        raise_state_changed_event(dev);
+    }
+#endif
+    return ret;
+}
+
+int zmk_input_processor_runtime_set_zoom_invert(const struct device *dev, bool invert,
+                                                bool persistent) {
+    if (!dev) {
+        return -EINVAL;
+    }
+    struct runtime_processor_data *data = dev->data;
+    data->zoom_invert = invert;
+    if (persistent) {
+        data->persistent_zoom_invert = invert;
+    }
+    int ret = 0;
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (persistent) {
+        ret = schedule_save_processor_settings(dev);
+        raise_state_changed_event(dev);
+    }
+#endif
     return ret;
 }

@@ -76,6 +76,16 @@ static int handle_set_y_invert(const cormoran_rip_SetYInvertRequest *req,
                                cormoran_rip_Response *resp);
 static int handle_set_scroll_layers(const cormoran_rip_SetScrollLayersRequest *req,
                                     cormoran_rip_Response *resp);
+static int handle_set_scroll_tick(const cormoran_rip_SetScrollTickRequest *req,
+                                  cormoran_rip_Response *resp);
+static int handle_set_zoom_layers(const cormoran_rip_SetZoomLayersRequest *req,
+                                  cormoran_rip_Response *resp);
+static int handle_set_zoom_mode(const cormoran_rip_SetZoomModeRequest *req,
+                                cormoran_rip_Response *resp);
+static int handle_set_zoom_divisor(const cormoran_rip_SetZoomDivisorRequest *req,
+                                   cormoran_rip_Response *resp);
+static int handle_set_zoom_invert(const cormoran_rip_SetZoomInvertRequest *req,
+                                  cormoran_rip_Response *resp);
 
 /**
  * Main request handler for the custom RPC subsystem.
@@ -162,6 +172,21 @@ static bool rip_rpc_handle_request(const zmk_custom_CallRequest *raw_request,
         break;
     case cormoran_rip_Request_set_scroll_layers_tag:
         rc = handle_set_scroll_layers(&req.request_type.set_scroll_layers, resp);
+        break;
+    case cormoran_rip_Request_set_scroll_tick_tag:
+        rc = handle_set_scroll_tick(&req.request_type.set_scroll_tick, resp);
+        break;
+    case cormoran_rip_Request_set_zoom_layers_tag:
+        rc = handle_set_zoom_layers(&req.request_type.set_zoom_layers, resp);
+        break;
+    case cormoran_rip_Request_set_zoom_mode_tag:
+        rc = handle_set_zoom_mode(&req.request_type.set_zoom_mode, resp);
+        break;
+    case cormoran_rip_Request_set_zoom_divisor_tag:
+        rc = handle_set_zoom_divisor(&req.request_type.set_zoom_divisor, resp);
+        break;
+    case cormoran_rip_Request_set_zoom_invert_tag:
+        rc = handle_set_zoom_invert(&req.request_type.set_zoom_invert, resp);
         break;
     default:
         LOG_WRN("Unsupported rip request type: %d", req.which_request_type);
@@ -274,6 +299,14 @@ static int handle_get_input_processor(const cormoran_rip_GetInputProcessorReques
     if (zmk_input_processor_runtime_get_scroll_layers(dev, &scroll_layers) == 0) {
         result.processor.scroll_layers = scroll_layers;
     }
+    uint32_t scroll_tick = 0U;
+    if (zmk_input_processor_runtime_get_scroll_tick(dev, &scroll_tick) == 0) {
+        result.processor.scroll_tick = scroll_tick;
+    }
+    result.processor.zoom_layers = config.zoom_layers;
+    result.processor.zoom_mode = (cormoran_rip_ZoomMode)config.zoom_mode;
+    result.processor.zoom_divisor = config.zoom_divisor;
+    result.processor.zoom_invert = config.zoom_invert;
 
     resp->which_response_type = cormoran_rip_Response_get_input_processor_tag;
     resp->response_type.get_input_processor = result;
@@ -832,6 +865,86 @@ static int handle_set_xy_swap_enabled(const cormoran_rip_SetXySwapEnabledRequest
     resp->response_type.set_xy_swap_enabled =
         (cormoran_rip_SetXySwapEnabledResponse)cormoran_rip_SetXySwapEnabledResponse_init_zero;
 
+    return 0;
+}
+
+static int handle_set_scroll_tick(const cormoran_rip_SetScrollTickRequest *req,
+                                  cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        return -ENODEV;
+    }
+    int ret = zmk_input_processor_runtime_set_scroll_tick(dev, req->tick);
+    if (ret < 0) {
+        return ret;
+    }
+    resp->which_response_type = cormoran_rip_Response_set_scroll_tick_tag;
+    resp->response_type.set_scroll_tick =
+        (cormoran_rip_SetScrollTickResponse)cormoran_rip_SetScrollTickResponse_init_zero;
+    return 0;
+}
+
+static int handle_set_zoom_layers(const cormoran_rip_SetZoomLayersRequest *req,
+                                  cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        return -ENODEV;
+    }
+    int ret = zmk_input_processor_runtime_set_zoom_layers(dev, req->layers, true);
+    if (ret < 0) {
+        return ret;
+    }
+    resp->which_response_type = cormoran_rip_Response_set_zoom_layers_tag;
+    resp->response_type.set_zoom_layers =
+        (cormoran_rip_SetZoomLayersResponse)cormoran_rip_SetZoomLayersResponse_init_zero;
+    return 0;
+}
+
+static int handle_set_zoom_mode(const cormoran_rip_SetZoomModeRequest *req,
+                                cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        return -ENODEV;
+    }
+    int ret = zmk_input_processor_runtime_set_zoom_mode(dev, (uint8_t)req->mode, true);
+    if (ret < 0) {
+        return ret;
+    }
+    resp->which_response_type = cormoran_rip_Response_set_zoom_mode_tag;
+    resp->response_type.set_zoom_mode =
+        (cormoran_rip_SetZoomModeResponse)cormoran_rip_SetZoomModeResponse_init_zero;
+    return 0;
+}
+
+static int handle_set_zoom_divisor(const cormoran_rip_SetZoomDivisorRequest *req,
+                                   cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        return -ENODEV;
+    }
+    int ret = zmk_input_processor_runtime_set_zoom_divisor(dev, (uint16_t)req->divisor, true);
+    if (ret < 0) {
+        return ret;
+    }
+    resp->which_response_type = cormoran_rip_Response_set_zoom_divisor_tag;
+    resp->response_type.set_zoom_divisor =
+        (cormoran_rip_SetZoomDivisorResponse)cormoran_rip_SetZoomDivisorResponse_init_zero;
+    return 0;
+}
+
+static int handle_set_zoom_invert(const cormoran_rip_SetZoomInvertRequest *req,
+                                  cormoran_rip_Response *resp) {
+    const struct device *dev = zmk_input_processor_runtime_find_by_id(req->id);
+    if (!dev) {
+        return -ENODEV;
+    }
+    int ret = zmk_input_processor_runtime_set_zoom_invert(dev, req->invert, true);
+    if (ret < 0) {
+        return ret;
+    }
+    resp->which_response_type = cormoran_rip_Response_set_zoom_invert_tag;
+    resp->response_type.set_zoom_invert =
+        (cormoran_rip_SetZoomInvertResponse)cormoran_rip_SetZoomInvertResponse_init_zero;
     return 0;
 }
 
